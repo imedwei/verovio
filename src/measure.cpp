@@ -144,6 +144,8 @@ void Measure::Reset()
     m_cachedXRel = VRV_UNSET;
     m_cachedOverflow = VRV_UNSET;
     m_cachedWidth = VRV_UNSET;
+    m_cachedLabelsWidth = 0;
+    m_cachedAbbrLabelsWidth = 0;
 
     // by default, we have a single barLine on the right (none on the left)
     m_rightBarLine.SetForm(this->GetRight());
@@ -255,6 +257,45 @@ void Measure::CacheXRel(bool restore)
         m_cachedWidth = this->GetWidth();
         m_cachedOverflow = this->GetDrawingOverflow();
         m_cachedXRel = m_drawingXRel;
+    }
+}
+
+bool Measure::CacheAlignmentXRels(bool restore)
+{
+    // The alignments are created again for each layout (Page::ResetAligners), so their positions are kept in order
+    std::vector<Alignment *> alignments;
+    for (Object *child : m_measureAligner.GetChildren()) {
+        Alignment *alignment = vrv_cast<Alignment *>(child);
+        alignments.push_back(alignment);
+        for (const auto &[id, graceAligner] : alignment->GetGraceAligners()) {
+            for (Object *graceChild : graceAligner->GetChildren()) {
+                alignments.push_back(vrv_cast<Alignment *>(graceChild));
+            }
+        }
+    }
+
+    if (restore) {
+        if (alignments.size() != m_cachedAlignmentXRels.size()) return false;
+        for (size_t i = 0; i < alignments.size(); ++i) alignments.at(i)->SetXRel(m_cachedAlignmentXRels.at(i));
+    }
+    else {
+        m_cachedAlignmentXRels.clear();
+        for (Alignment *alignment : alignments) m_cachedAlignmentXRels.push_back(alignment->GetXRel());
+    }
+    return true;
+}
+
+void Measure::CacheSystemLabelsWidths(System *system, bool restore)
+{
+    assert(system);
+
+    if (restore) {
+        if (system->GetDrawingScoreDef()) system->SetDrawingLabelsWidth(m_cachedLabelsWidth);
+        system->SetDrawingAbbrLabelsWidth(m_cachedAbbrLabelsWidth);
+    }
+    else {
+        m_cachedLabelsWidth = system->GetDrawingLabelsWidth();
+        m_cachedAbbrLabelsWidth = system->GetDrawingAbbrLabelsWidth();
     }
 }
 
