@@ -508,6 +508,14 @@ bool Page::LayOutHorizontallyWithCache(bool restore)
     cacheHorizontalLayout.SetRestore(restore);
     this->Process(cacheHorizontalLayout);
 
+    // The page is not drawn: set the width of its initial scoreDef as drawing it does, for the cast off
+    if (restore) {
+        View view;
+        view.SetDoc(doc);
+        BBoxDeviceContext bBoxDC(&view, 0, 0, BBOX_HORIZONTAL_ONLY);
+        view.SetScoreDefDrawingWidth(&bBoxDC, &m_drawingScoreDef);
+    }
+
     return !cacheHorizontalLayout.HasMismatch();
 }
 
