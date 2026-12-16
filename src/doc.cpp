@@ -67,6 +67,7 @@
 #include "system.h"
 #include "tempo.h"
 #include "text.h"
+#include "tie.h"
 #include "timemap.h"
 #include "timestamp.h"
 #include "transposefunctor.h"
@@ -879,6 +880,15 @@ void Doc::PrepareData()
 
     /************ Resolve lyric connectors ************/
 
+    // The notes ending a tie, which do not make a syl a melisma
+    std::set<const Object *> tieEnds;
+    if (!verseTree.child.empty()) {
+        for (const Object *object : root->FindAllDescendantsByType(TIE)) {
+            const Tie *tie = vrv_cast<const Tie *>(object);
+            if (tie->GetEnd()) tieEnds.insert(tie->GetEnd());
+        }
+    }
+
     // Same for the lyrics, but Verse by Verse since Syl are TimeSpanningInterface elements for handling connectors
     for (auto &staves : verseTree.child) {
         for (auto &layers : staves.second.child) {
@@ -895,7 +905,7 @@ void Doc::PrepareData()
 
                 // The first pass sets m_drawingFirstNote and m_drawingLastNote for each syl
                 // m_drawingLastNote is set only if the syl has a forward connector
-                PrepareLyricsFunctor prepareLyrics;
+                PrepareLyricsFunctor prepareLyrics(tieEnds);
                 prepareLyrics.SetFilters(&filters);
                 root->Process(prepareLyrics);
             }

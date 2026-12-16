@@ -70,6 +70,7 @@ void Syl::Reset()
     m_drawingVerseN = 1;
     m_drawingVersePlace = STAFFREL_below;
     m_nextWordSyl = NULL;
+    m_isMelisma = false;
 }
 
 bool Syl::IsSupportedChild(ClassId classId)
@@ -129,6 +130,32 @@ int Syl::CalcConnectorSpacing(Doc *doc, int staffSize)
     }
 
     return spacing;
+}
+
+std::pair<int, int> Syl::CalcPunctuationWidths(Doc *doc, int staffSize) const
+{
+    assert(doc);
+
+    static const std::u32string leading = U"\"'([{\u00A1\u00BF\u00AB\u2018\u201C";
+    static const std::u32string trailing = U"\"')]}.,;:!?\u00BB\u2019\u201D\u2026";
+
+    const std::u32string text = this->GetText();
+    const size_t first = text.find_first_not_of(leading);
+    const size_t last = text.find_last_not_of(trailing);
+    // Nothing to ignore when there is only punctuation
+    if ((first == std::u32string::npos) || (last == std::u32string::npos) || (first > last)) return { 0, 0 };
+
+    const FontInfo *lyricFont = doc->GetDrawingLyricFont(staffSize);
+    // A character the font does not have counts as text
+    auto width = [doc, lyricFont](char32_t code) {
+        return doc->GetResources().GetTextGlyph(code) ? doc->GetTextGlyphAdvX(code, lyricFont, false) : 0;
+    };
+    int before = 0;
+    for (size_t i = 0; i < first; ++i) before += width(text.at(i));
+    int after = 0;
+    for (size_t i = last + 1; i < text.size(); ++i) after += width(text.at(i));
+
+    return { before, after };
 }
 
 int Syl::GetDrawingWidth() const

@@ -480,6 +480,7 @@ FunctorCode ResetDataFunctor::VisitSyl(Syl *syl)
     this->VisitLayerElement(syl);
 
     syl->m_nextWordSyl = NULL;
+    syl->m_isMelisma = false;
 
     return FUNCTOR_CONTINUE;
 }

@@ -1031,9 +1031,11 @@ FunctorCode PreparePointersByLayerFunctor::VisitMeasureEnd(Measure *measure)
 // PrepareLyricsFunctor
 //----------------------------------------------------------------------------
 
-PrepareLyricsFunctor::PrepareLyricsFunctor() : Functor()
+PrepareLyricsFunctor::PrepareLyricsFunctor(const std::set<const Object *> &tieEnds) : Functor(), m_tieEnds(tieEnds)
 {
     m_currentSyl = NULL;
+    m_attackCount = 0;
+    m_currentSylAttackCount = 0;
     m_lastNoteOrChord = NULL;
     m_penultimateNoteOrChord = NULL;
 }
@@ -1042,8 +1044,29 @@ FunctorCode PrepareLyricsFunctor::VisitChord(Chord *chord)
 {
     m_penultimateNoteOrChord = m_lastNoteOrChord;
     m_lastNoteOrChord = chord;
+    this->CountAttack(chord);
 
     return FUNCTOR_CONTINUE;
+}
+
+void PrepareLyricsFunctor::CountAttack(const LayerElement *noteOrChord)
+{
+    auto isTieEnd = [this](const Object *object) {
+        const Note *note = vrv_cast<const Note *>(object);
+        return (m_tieEnds.contains(note) || (note->GetTie() == TIE_m) || (note->GetTie() == TIE_t));
+    };
+
+    bool isTied = false;
+    if (noteOrChord->Is(CHORD)) {
+        const Chord *chord = vrv_cast<const Chord *>(noteOrChord);
+        const ListOfConstObjects notes = chord->FindAllDescendantsByType(NOTE);
+        isTied = (chord->GetTie() == TIE_m) || (chord->GetTie() == TIE_t)
+            || (!notes.empty() && std::all_of(notes.begin(), notes.end(), isTieEnd));
+    }
+    else {
+        isTied = isTieEnd(noteOrChord);
+    }
+    if (!isTied) ++m_attackCount;
 }
 
 FunctorCode PrepareLyricsFunctor::VisitDocEnd(Doc *doc)
@@ -1051,6 +1074,7 @@ FunctorCode PrepareLyricsFunctor::VisitDocEnd(Doc *doc)
     if (!m_currentSyl) {
         return FUNCTOR_STOP; // early return
     }
+    m_currentSyl->m_isMelisma = (m_attackCount > m_currentSylAttackCount);
     if (m_lastNoteOrChord && (m_currentSyl->GetStart() != m_lastNoteOrChord)) {
         m_currentSyl->SetEnd(m_lastNoteOrChord);
     }
@@ -1071,6 +1095,7 @@ FunctorCode PrepareLyricsFunctor::VisitNote(Note *note)
     if (!note->IsChordTone()) {
         m_penultimateNoteOrChord = m_lastNoteOrChord;
         m_lastNoteOrChord = note;
+        this->CountAttack(note);
     }
 
     return FUNCTOR_CONTINUE;
@@ -1092,6 +1117,8 @@ FunctorCode PrepareLyricsFunctor::VisitSyl(Syl *syl)
 
     // At this stage currentSyl is actually the previous one that is ending here
     if (m_currentSyl) {
+        // It is a melisma when other notes were sung before the one we just parsed, ties not counting
+        m_currentSyl->m_isMelisma = (m_attackCount > m_currentSylAttackCount + 1);
         // The previous syl was an initial or median -> The note we just parsed is the end
         if ((m_currentSyl->GetWordpos() == sylLog_WORDPOS_i) || (m_currentSyl->GetWordpos() == sylLog_WORDPOS_m)) {
             m_currentSyl->SetEnd(m_lastNoteOrChord);
@@ -1108,6 +1135,8 @@ FunctorCode PrepareLyricsFunctor::VisitSyl(Syl *syl)
             }
         }
     }
+
+    m_currentSylAttackCount = m_attackCount;
 
     // Now decide what to do with the starting syl and check if it has a forward connector
     if ((syl->GetWordpos() == sylLog_WORDPOS_i) || (syl->GetWordpos() == sylLog_WORDPOS_m)) {

@@ -670,7 +670,7 @@ public:
      * @name Constructors, destructors
      */
     ///@{
-    PrepareLyricsFunctor();
+    PrepareLyricsFunctor(const std::set<const Object *> &tieEnds);
     virtual ~PrepareLyricsFunctor() = default;
     ///@}
 
@@ -696,8 +696,18 @@ private:
 public:
     //
 private:
+    /**
+     * Count the note or chord unless it only continues a tie
+     */
+    void CountAttack(const LayerElement *noteOrChord);
+
     // The current Syl
     Syl *m_currentSyl;
+    // The number of notes or chords so far not continuing a tie, and its value at the current Syl
+    int m_attackCount;
+    int m_currentSylAttackCount;
+    // The notes ending a tie
+    const std::set<const Object *> &m_tieEnds;
     // The last Note or Chord
     LayerElement *m_lastNoteOrChord;
     // The penultimate Note or Chord

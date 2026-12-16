@@ -86,6 +86,12 @@ public:
      */
     int CalcConnectorSpacing(Doc *doc, int staffSize);
 
+    /**
+     * Calculate the width of the punctuation before and after the text of the syl.
+     * The punctuation is not taken into account when the syl is centered under a note.
+     */
+    std::pair<int, int> CalcPunctuationWidths(Doc *doc, int staffSize) const;
+
     int GetDrawingWidth() const;
     int GetDrawingHeight() const;
 
@@ -131,6 +137,12 @@ public:
      * It is not set when the end of the lyric is not another syl but a note for extenders
      */
     Syl *m_nextWordSyl;
+
+    /**
+     * True when the syllable is sung over more than one note or chord (a melisma), set in PrepareLyrics.
+     * Such a syllable is aligned with the left of its first note instead of being centered under it.
+     */
+    bool m_isMelisma;
 
 private:
 };

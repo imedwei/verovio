@@ -9,6 +9,10 @@
 
 //----------------------------------------------------------------------------
 
+#include <algorithm>
+
+//----------------------------------------------------------------------------
+
 #include "doc.h"
 #include "label.h"
 #include "labelabbr.h"
@@ -119,8 +123,6 @@ FunctorCode AdjustSylSpacingFunctor::VisitVerse(Verse *verse)
 
     int previousSylShift = 0;
 
-    verse->SetDrawingXRel(-1 * shift);
-
     ListOfObjects::iterator iter = syls.begin();
     while (iter != syls.end()) {
         if ((*iter)->HasContentHorizontalBB()) {
@@ -143,6 +145,31 @@ FunctorCode AdjustSylSpacingFunctor::VisitVerse(Verse *verse)
     // not updated
     Syl *lastSyl = vrv_cast<Syl *>(syls.back());
     assert(lastSyl);
+
+    // The position aligned with the left of the note: the one of a melisma, and as far right as a lyric gives way
+    const int alignedXRel = -shift;
+    // The preferred position: centered under the note head when the lyric is sung on that note only
+    int drawingXRel = alignedXRel;
+    if (!lastSyl->m_isMelisma) {
+        const LayerElement *start = firstSyl->GetStart();
+        const int radius = start ? start->GetDrawingRadius(m_doc) : 0;
+        // Without the punctuation around the text
+        const int left = firstSyl->GetDrawingXRel() + firstSyl->GetContentX1()
+            + firstSyl->CalcPunctuationWidths(m_doc, m_staffSize).first;
+        const int right = lastSyl->GetDrawingXRel() + lastSyl->GetContentX2()
+            - lastSyl->CalcPunctuationWidths(m_doc, m_staffSize).second;
+        drawingXRel = radius - (left + right) / 2;
+        // The first one of the system does not extend before the measure
+        if ((m_previousVerse == NULL) && (drawingXRel < alignedXRel) && verse->GetAlignment()) {
+            drawingXRel = std::min(alignedXRel, std::max(drawingXRel, -verse->GetAlignment()->GetXRel()));
+        }
+    }
+    verse->SetDrawingXRel(drawingXRel);
+    // How far the lyric can give way forward (up to the aligned position) and back (as long as the note head remains
+    // over it, or as a melisma always could)
+    const int maxFreeSpace = 3 * m_doc->GetDrawingUnit(100);
+    const int forwardSpace = std::max(0, alignedXRel - drawingXRel);
+    const int backSpace = lastSyl->m_isMelisma ? maxFreeSpace : std::clamp(-drawingXRel, 0, maxFreeSpace);
 
     // Not much to do when we hit the first syllable of the system
     if (m_previousVerse == NULL) {
@@ -177,7 +204,16 @@ FunctorCode AdjustSylSpacingFunctor::VisitVerse(Verse *verse)
         overlap += (label->GetContentX2() - label->GetContentX1()) + m_doc->GetDrawingDoubleUnit(m_staffSize);
     }
 
-    int nextFreeSpace = m_previousVerse->AdjustPosition(overlap, m_freeSpace, m_doc);
+    // Both lyrics give way before the notes are moved apart: the previous one back into its free space and this one
+    // forward, evenly as far as each can
+    if (overlap > 0) {
+        const int back = std::min(m_freeSpace, overlap / 2);
+        const int forward = std::min(forwardSpace, overlap - back);
+        verse->SetDrawingXRel(verse->GetDrawingXRel() + forward);
+        overlap -= forward;
+    }
+
+    int nextFreeSpace = std::min(m_previousVerse->AdjustPosition(overlap, m_freeSpace, m_doc), backSpace);
 
     if (overlap > 0) {
         // We are adjusting syl in two different measures - move only the right barline of the first measure
