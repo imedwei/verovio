@@ -543,7 +543,7 @@ FunctorCode CastOffEncodingFunctor::VisitSystem(System *system)
     assert(!m_currentSystem);
     m_currentSystem = new System();
 
-    // As when casting off systems: the width of the initial scoreDef, with the abbreviated labels after the first system
+    // As when casting off systems: the initial scoreDef width, with the abbreviated labels after the first system
     const Page *contentPage = vrv_cast<const Page *>(system->GetFirstAncestor(PAGE));
     const int scoreDefWidth = (contentPage) ? contentPage->m_drawingScoreDef.GetDrawingWidth() : 0;
     m_currentScoreDefWidth = scoreDefWidth + system->GetDrawingAbbrLabelsWidth();
