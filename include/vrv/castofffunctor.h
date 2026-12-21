@@ -219,6 +219,8 @@ private:
     System *m_currentSystem;
     // Indicates if we want to use the pageBreaks from the document
     bool m_usePages;
+    // The width reserved at the start of the next system for its scoreDef and abbreviated labels
+    int m_currentScoreDefWidth;
 };
 
 //----------------------------------------------------------------------------

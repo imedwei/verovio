@@ -411,6 +411,7 @@ CastOffEncodingFunctor::CastOffEncodingFunctor(Doc *doc, Page *currentPage, bool
     m_currentSystem = NULL;
     m_contentSystem = NULL;
     m_usePages = usePages;
+    m_currentScoreDefWidth = 0;
 }
 
 FunctorCode CastOffEncodingFunctor::VisitDiv(Div *div)
@@ -482,6 +483,7 @@ FunctorCode CastOffEncodingFunctor::VisitPb(Pb *pb)
         || (m_currentPage->GetChildCount(SYSTEM) > 0)) {
         m_currentPage->AddChild(m_currentSystem);
         m_currentSystem = new System();
+        m_currentSystem->m_castOffScoreDefWidth = m_currentScoreDefWidth;
         if (m_usePages) {
             m_currentPage = new Page();
             assert(m_doc->GetPages());
@@ -503,6 +505,7 @@ FunctorCode CastOffEncodingFunctor::VisitSb(Sb *sb)
     if (m_currentSystem->GetChildCount(MEASURE) > 0 || m_currentSystem->GetChildCount(DIV) > 0) {
         m_currentPage->AddChild(m_currentSystem);
         m_currentSystem = new System();
+        m_currentSystem->m_castOffScoreDefWidth = m_currentScoreDefWidth;
     }
 
     assert(m_currentSystem);
@@ -514,6 +517,11 @@ FunctorCode CastOffEncodingFunctor::VisitSb(Sb *sb)
 FunctorCode CastOffEncodingFunctor::VisitScoreDef(ScoreDef *scoreDef)
 {
     assert(m_currentSystem);
+    m_currentScoreDefWidth = scoreDef->GetDrawingWidth() + m_contentSystem->GetDrawingAbbrLabelsWidth();
+    // At the start of a system after the first, it is the one drawn there
+    if ((m_currentSystem->GetChildCount(MEASURE) == 0) && (m_currentPage->GetChildCount(SYSTEM) > 0)) {
+        m_currentSystem->m_castOffScoreDefWidth = m_currentScoreDefWidth;
+    }
     scoreDef->MoveItselfTo(m_currentSystem);
 
     return FUNCTOR_SIBLINGS;
@@ -534,6 +542,12 @@ FunctorCode CastOffEncodingFunctor::VisitSystem(System *system)
     // It will be added when reaching a pb / sb or at the end of the score in PageMilestoneEnd::CastOffEncoding
     assert(!m_currentSystem);
     m_currentSystem = new System();
+
+    // As when casting off systems: the width of the initial scoreDef, with the abbreviated labels after the first system
+    const Page *contentPage = vrv_cast<const Page *>(system->GetFirstAncestor(PAGE));
+    const int scoreDefWidth = (contentPage) ? contentPage->m_drawingScoreDef.GetDrawingWidth() : 0;
+    m_currentScoreDefWidth = scoreDefWidth + system->GetDrawingAbbrLabelsWidth();
+    m_currentSystem->m_castOffScoreDefWidth = scoreDefWidth;
 
     return FUNCTOR_CONTINUE;
 }
