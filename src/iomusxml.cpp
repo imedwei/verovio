@@ -190,6 +190,68 @@ std::string MusicXmlInput::GetContentOfChild(const pugi::xml_node node, const st
     return "";
 }
 
+Measure *MusicXmlInput::FindMeasureByCount(int measureCount) const
+{
+    auto measureIter = std::find_if(m_measureCounts.begin(), m_measureCounts.end(),
+        [measureCount](const std::pair<Measure *, int> &elem) { return elem.second == measureCount; });
+    return (measureIter != m_measureCounts.end()) ? measureIter->first : NULL;
+}
+
+void MusicXmlInput::ProcessKeyChanges(Section *section)
+{
+    assert(section);
+
+    for (auto &[measureIndex, keySigs] : m_keyChanges) {
+        Measure *measure = this->FindMeasureByCount(measureIndex);
+        if (!measure) {
+            for (auto &[staffN, keySig] : keySigs) delete keySig;
+            continue;
+        }
+        // add the key signatures to the scoreDef just before the measure (e.g., with a time change), or to a new one
+        ScoreDef *scoreDef = NULL;
+        Object *previous = section->GetPrevious(measure);
+        if (!previous || !previous->Is(SCOREDEF)) {
+            scoreDef = new ScoreDef();
+            section->InsertBefore(measure, scoreDef);
+        }
+        else {
+            scoreDef = vrv_cast<ScoreDef *>(previous);
+        }
+        // the same key on all the staves remains a key signature of the scoreDef
+        KeySig *firstKeySig = keySigs.begin()->second;
+        bool isSameKey = (static_cast<int>(keySigs.size()) == measure->GetChildCount(STAFF));
+        if (isSameKey && (keySigs.size() > 1)) {
+            for (auto &[staffN, keySig] : keySigs) {
+                if ((keySig->GetSig() != firstKeySig->GetSig()) || (keySig->GetMode() != firstKeySig->GetMode())
+                    || (keySig->GetVisible() != firstKeySig->GetVisible())
+                    || (keySig->GetCancelaccid() != firstKeySig->GetCancelaccid()) || keySig->GetChildCount()) {
+                    isSameKey = false;
+                    break;
+                }
+            }
+        }
+        if (isSameKey) {
+            scoreDef->AddChild(firstKeySig);
+            for (auto &[staffN, keySig] : keySigs) {
+                if (keySig != firstKeySig) delete keySig;
+            }
+            continue;
+        }
+        StaffGrp *staffGrp = new StaffGrp();
+        std::set<std::string> ids;
+        for (auto &[staffN, keySig] : keySigs) {
+            // one <key> can stand for several staves
+            if (!ids.insert(keySig->GetID()).second) keySig->ResetID();
+            StaffDef *staffDef = new StaffDef();
+            staffDef->SetN(staffN);
+            staffDef->AddChild(keySig);
+            staffGrp->AddChild(staffDef);
+        }
+        scoreDef->AddChild(staffGrp);
+    }
+    m_keyChanges.clear();
+}
+
 void MusicXmlInput::ProcessClefChangeQueue(Section *section)
 {
     while (!m_clefChangeQueue.empty()) {
@@ -889,9 +951,6 @@ bool MusicXmlInput::ReadMusicXml(pugi::xml_node root)
 {
     assert(root);
 
-    // initialize accidentals map
-    this->ResetAccidentals();
-
     // check for multimetric music
     bool multiMetric = root.select_node("/score-partwise/part/measure[@non-controlling='yes']");
     if (multiMetric) {
@@ -1170,6 +1229,7 @@ bool MusicXmlInput::ReadMusicXml(pugi::xml_node root)
     // here we could check that there is only one staffGrp left in m_staffGrpStack
 
     this->ProcessClefChangeQueue(section);
+    this->ProcessKeyChanges(section);
 
     Measure *measure = NULL;
     for (auto iter : m_controlElements) {
@@ -1608,6 +1668,7 @@ short int MusicXmlInput::ReadMusicXmlPartAttributesAsStaffDef(
             }
             if (key) {
                 KeySig *meiKey = ConvertKey(key.node());
+                m_keyAlteredPitches[staffDef->GetN()] = ConvertKeyAlteredPitches(key.node());
                 staffDef->AddChild(meiKey);
                 if (staffDef->GetNotationtype() == NOTATIONTYPE_tab_guitar) meiKey->IsAttribute(true);
             }
@@ -1873,9 +1934,6 @@ bool MusicXmlInput::ReadMusicXmlMeasure(
     assert(node);
     assert(measure);
 
-    // re-initialize the accidentals to the current key signature.
-    this->ResetAccidentals(m_currentKeySig);
-
     const std::string measureNum = node.attribute("number").as_string();
     if (node.attribute("id")) measure->SetID(node.attribute("id").as_string());
     if (measure != NULL) measure->SetN(measureNum);
@@ -1935,6 +1993,12 @@ bool MusicXmlInput::ReadMusicXmlMeasure(
             break;
         }
         else if (isMRestInOtherSystem) {
+            if (IsElement(child, "attributes") && child.child("key")) {
+                // the key of this part changes where the multi measure rest of another one starts
+                this->ReadMusicXmlAttributes(child, section, measure, measureNum);
+                // the rest itself comes with the next element, if there is one
+                if (child.next_sibling()) continue;
+            }
             if ((multiRestStaffNumber > 1) && !IsElement(child, "backup")) continue;
             MultiRest *multiRest = new MultiRest;
             multiRest->SetNum(mrestPositonIter->second - mrestPositonIter->first + 1);
@@ -2079,11 +2143,29 @@ void MusicXmlInput::ReadMusicXmlAttributes(
         }
     }
 
+    // keep track of the pitches altered by key changes, a key without number applies to all staves
+    // a key change after the first measure applies only to the staves of its part (e.g., transposing instruments or
+    // percussion keep their own key): keep the first one of each staff and add it to the scoreDef before the measure
+    // once all the parts are read (see ProcessKeyChanges)
+    const int measureIndex = m_measureCounts.at(measure);
+    for (pugi::xml_node keyNode : node.children("key")) {
+        const int keyStaffNum = keyNode.attribute("number").as_int();
+        for (int i = 0; i < measure->GetChildCount(STAFF); ++i) {
+            if ((keyStaffNum > 0) && (keyStaffNum != i + 1)) continue;
+            Staff *staff = vrv_cast<Staff *>(measure->GetChild(i, STAFF));
+            assert(staff);
+            m_keyAlteredPitches[staff->GetN()] = ConvertKeyAlteredPitches(keyNode);
+            if ((measureIndex > 0) && !m_keyChanges[measureIndex].contains(staff->GetN())) {
+                m_keyChanges[measureIndex][staff->GetN()] = ConvertKey(keyNode);
+            }
+        }
+    }
+
     // key and time change
-    pugi::xml_node key = node.child("key");
+    pugi::xml_node key = (measureIndex > 0) ? pugi::xml_node() : node.child("key");
     pugi::xml_node time = node.child("time");
 
-    // for now only read first key change in first part and update scoreDef
+    // for now only read the first time change (and the initial key) in first part and update scoreDef
     if ((key || time || divisionChange) && node.select_node("ancestor::part[not(preceding-sibling::part)]")
         && !node.select_node("preceding-sibling::attributes/key")) {
         ScoreDef *scoreDef = GetOrCreateLastScoreDef(section);
@@ -3145,6 +3227,7 @@ void MusicXmlInput::ReadMusicXmlNote(
         pugi::xml_node pitch = node.child("pitch");
         if (pitch && !isTablature) {
             const std::string stepStr = pitch.child("step").text().as_string();
+            const float alterVal = pitch.child("alter").text().as_float();
             const int octaveNum = pitch.child("octave").text().as_int();
             if (!stepStr.empty()) note->SetPname(ConvertStepToPitchName(stepStr));
             if (m_octDis[staff->GetN()] != 0) {
@@ -3158,27 +3241,60 @@ void MusicXmlInput::ReadMusicXmlNote(
             // adjust accidental (including glyph) based on carried-over accidentals
             // or update the carried-over accidentals with current accidental value.
             if (note->HasPname()) {
+                std::string pitchAlter = PitchAlterToString(note->GetPname(), alterVal);
                 ListOfObjects accids = note->FindAllDescendantsByType(ACCID);
-                if (!accids.size()) {
+                if (accids.empty()) {
+                    std::vector<musicxml::Accidental> currentAccids;
+                    // A natural needs to be explicit when the key signature alters the pitch
+                    const auto keyIter
+                        = m_keyAlteredPitches.find((noteStaffNum > 0) ? noteStaffNum + staffOffset : staff->GetN());
+                    const bool isAlteredByKey
+                        = (keyIter != m_keyAlteredPitches.end()) && keyIter->second.contains(note->GetPname());
+
+                    // Use the alter value as key to the accidentals.
+                    // In case this alter value is already associated with an accidental, use it here.
+                    if (m_alterAccids.contains(pitchAlter)) {
+                        currentAccids = m_alterAccids.at(pitchAlter);
+                    }
+                    // Otherwise, deduce the generic accidental from this alter value.
+                    else {
+                        currentAccids.push_back(musicxml::Accidental(
+                            Att::AccidentalGesturalToWritten(ConvertAlterToAccid(alterVal)), "", ""));
+                    }
+
                     try {
-                        for (const auto &current : m_currentAccids.at(note->GetPname())) {
+                        for (const auto &current : currentAccids) {
+                            // Avoid adding empty accidentals, and naturals that are not altered by the key signature
+                            if ((current.m_accid == ACCIDENTAL_WRITTEN_NONE
+                                    || (current.m_accid == ACCIDENTAL_WRITTEN_n && !isAlteredByKey))
+                                && current.m_glyphName.empty())
+                                continue;
+
                             Accid *accid = new Accid();
                             note->AddChild(accid);
-                            accid->IsAttribute(false);
-
-                            // to make sure the new *gestural* accidental conforms to the carried-over *written*
-                            // accidental, we translate the latter to a SMuFL glyph and set the gestural accidental to
-                            // the MEI equivalent of the written accidental. The custom tuning will always choose
-                            // the SMuFL glyph over the gestural or written accidentals.
                             accid->SetAccidGes(Att::AccidentalWrittenToGestural(current.m_accid));
+                            accid->IsAttribute(true);
+
+                            // Because gestural accidentals do not map 1:1 to written accidentals, we may be losing
+                            // information if we rely only on gestural accidentals to look up tuning tones.
+                            // Instead, we set the accidental's SMuFL glyph name to whatever was carried over. The
+                            // custom tuning will always choose the SMuFL glyph over the written or gestural
+                            // accidentals. SPECIAL CASE: When the gestural accidental is the same as the written
+                            // accidental we are sure that the gestural accidental will not lose
+                            // information, and therefore we don't need to explicitly set the SMuFL glyph. This ensures
+                            // that scores that only feature "regular" accidentals will never have redundant SMuFL
+                            // glyphs.
                             if (!current.m_glyphName.empty()) {
                                 accid->SetGlyphName(current.m_glyphName);
                                 accid->SetGlyphAuth(current.m_glyphAuth);
+                                accid->IsAttribute(false);
                             }
-                            else if (current.m_accid != ACCIDENTAL_WRITTEN_NONE) {
+                            // We have a current.m_accid, avoid adding it if it's the same as the gestural accidental.
+                            else if (Att::AccidentalGesturalToWritten(accid->GetAccidGes()) != current.m_accid) {
                                 char32_t glyph = Accid::GetAccidGlyph(current.m_accid);
                                 accid->SetGlyphName(CustomTuning::GetGlyphName(glyph, m_doc));
                                 accid->SetGlyphAuth("smufl");
+                                accid->IsAttribute(false);
                             }
                         }
                     }
@@ -3187,13 +3303,23 @@ void MusicXmlInput::ReadMusicXmlNote(
                     }
                 }
                 else {
-                    m_currentAccids[note->GetPname()].clear();
+                    const data_ACCIDENTAL_GESTURAL alterGes = ConvertAlterToAccid(alterVal);
+                    std::vector<musicxml::Accidental> printedAccids;
                     for (Object *object : accids) {
                         Accid *accid = vrv_cast<Accid *>(object);
-                        accid->SetAccidGes(Att::AccidentalWrittenToGestural(accid->GetAccid()));
-                        m_currentAccids[note->GetPname()].push_back(
+                        // skip musica ficta
+                        if (accid->GetOnstaff() == BOOLEAN_false) continue;
+                        data_ACCIDENTAL_GESTURAL ges = Att::AccidentalWrittenToGestural(accid->GetAccid());
+                        if (Att::AccidentalGesturalToWritten(ges) != accid->GetAccid()) {
+                            accid->SetAccidGes(ges);
+                        }
+                        printedAccids.push_back(
                             musicxml::Accidental(accid->GetAccid(), accid->GetGlyphName(), accid->GetGlyphAuth()));
                     }
+                    // A single sign that is not the one the alter value says holds for this note only
+                    const bool isContradicted
+                        = (printedAccids.size() == 1) && IsContradicted(printedAccids.front(), alterGes);
+                    if (!printedAccids.empty() && !isContradicted) m_alterAccids[pitchAlter] = printedAccids;
                 }
             }
         }
@@ -4383,6 +4509,49 @@ Clef *MusicXmlInput::ConvertClef(const pugi::xml_node &clef)
     return NULL;
 }
 
+std::set<data_PITCHNAME> MusicXmlInput::ConvertKeyAlteredPitches(const pugi::xml_node &key)
+{
+    std::set<data_PITCHNAME> alteredPitches;
+    if (key.child("fifths")) {
+        const int fifths = key.child("fifths").text().as_int();
+        const std::string order = (fifths > 0) ? "FCGDAEB" : "BEADGCF";
+        for (int i = 0; i < std::min(abs(fifths), 7); ++i) {
+            alteredPitches.insert(ConvertStepToPitchName(std::string(1, order.at(i))));
+        }
+    }
+    else {
+        for (pugi::xml_node keyStep : key.children("key-step")) {
+            const pugi::xml_node keyAlter = keyStep.next_sibling("key-alter");
+            if (keyAlter && (keyAlter.text().as_float() != 0.0)) {
+                alteredPitches.insert(ConvertStepToPitchName(keyStep.text().as_string()));
+            }
+        }
+    }
+    return alteredPitches;
+}
+
+bool MusicXmlInput::IsContradicted(const musicxml::Accidental &printed, data_ACCIDENTAL_GESTURAL alterGes)
+{
+    if (!printed.m_glyphName.empty() || (alterGes == ACCIDENTAL_GESTURAL_NONE)) return false;
+    // Only the signs with one gestural accidental of their own
+    switch (printed.m_accid) {
+        case ACCIDENTAL_WRITTEN_n:
+        case ACCIDENTAL_WRITTEN_s:
+        case ACCIDENTAL_WRITTEN_f:
+        case ACCIDENTAL_WRITTEN_x:
+        case ACCIDENTAL_WRITTEN_ss:
+        case ACCIDENTAL_WRITTEN_ff: return (Att::AccidentalWrittenToGestural(printed.m_accid) != alterGes);
+        default: return false;
+    }
+}
+
+std::string MusicXmlInput::PitchAlterToString(data_PITCHNAME pname, float alter)
+{
+    std::string noteName(1, (pname - 1 + ('C' - 'A')) % 7 + 'A');
+    std::string pitchAlter = noteName + std::to_string(alter);
+    return pitchAlter;
+}
+
 KeySig *MusicXmlInput::ConvertKey(const pugi::xml_node &key)
 {
     KeySig *keySig = new KeySig();
@@ -4434,10 +4603,6 @@ KeySig *MusicXmlInput::ConvertKey(const pugi::xml_node &key)
         }
     }
 
-    // adjust the accidentals map to this key signature
-    this->ResetAccidentals(keySig);
-    m_currentKeySig = keySig;
-
     return keySig;
 }
 
@@ -4454,33 +4619,6 @@ ScoreDef *MusicXmlInput::GetOrCreateLastScoreDef(Section *section)
         section->AddChild(scoreDef);
     }
     return scoreDef;
-}
-
-void MusicXmlInput::ResetAccidentals(const KeySig *keySig)
-{
-    // inspired by KeySig::FillMap() but without the octave repetitions
-    m_currentAccids.clear();
-    for (int i = PITCHNAME_c; i <= PITCHNAME_b; i++) {
-        m_currentAccids[static_cast<data_PITCHNAME>(i)] = { musicxml::Accidental() };
-    }
-
-    if (!keySig) return;
-
-    const ListOfConstObjects &childList = keySig->GetList(); // make sure it's initialized
-    if (!childList.empty()) {
-        for (const Object *child : childList) {
-            const KeyAccid *keyAccid = vrv_cast<const KeyAccid *>(child);
-            assert(keyAccid);
-            m_currentAccids[keyAccid->GetPname()]
-                = { musicxml::Accidental(keyAccid->GetAccid(), keyAccid->GetGlyphName(), keyAccid->GetGlyphAuth()) };
-        }
-        return;
-    }
-
-    data_ACCIDENTAL_WRITTEN accidType = keySig->GetAccidType();
-    for (int i = 0; i < keySig->GetAccidCount(true); ++i) {
-        m_currentAccids[KeySig::GetAccidPnameAt(accidType, i)] = { musicxml::Accidental(accidType, "", "") };
-    }
 }
 
 beamRend_FORM MusicXmlInput::ConvertBeamFanToForm(const std::string &value)

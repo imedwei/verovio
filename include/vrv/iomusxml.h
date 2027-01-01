@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <queue>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -380,6 +381,16 @@ private:
     void ProcessClefChangeQueue(Section *section);
 
     /**
+     * Add the key changes of each staff to the scoreDef before the corresponding measure
+     */
+    void ProcessKeyChanges(Section *section);
+
+    /**
+     * Find the measure created for a given measure count (document position within the part).
+     */
+    Measure *FindMeasureByCount(int measureCount) const;
+
+    /**
      * Add clef changes to all layers of a given measure, staff, and time stamp
      */
     void AddClefs(Measure *measure, const musicxml::ClefChange &clefChange);
@@ -437,6 +448,7 @@ private:
     ///@{
     Clef *ConvertClef(const pugi::xml_node &clef);
     KeySig *ConvertKey(const pugi::xml_node &key);
+    static std::set<data_PITCHNAME> ConvertKeyAlteredPitches(const pugi::xml_node &key);
     ///@}
 
     /*
@@ -561,11 +573,14 @@ private:
     ///@}
 
     /*
-     * @name Update the carried-over accidentals for each pitch class based on key signature
+     * @name Helper to create a string from pitch/alter values.
      */
-    ///@{
-    void ResetAccidentals(const KeySig *keySig = NULL);
-    ///@}
+    static std::string PitchAlterToString(data_PITCHNAME pname, float alter);
+
+    /**
+     * Whether a printed accidental says another pitch than the alter value does.
+     */
+    static bool IsContradicted(const musicxml::Accidental &printed, data_ACCIDENTAL_GESTURAL alterGes);
 
     /**
      * @name Find or create a ScoreDef before the given measure
@@ -697,10 +712,12 @@ private:
     std::map<Measure *, int> m_measureCounts;
     /* measure rests */
     std::map<int, int> m_multiRests;
-    /* a map of current accidental for each pitch class */
-    std::map<data_PITCHNAME, std::vector<musicxml::Accidental>> m_currentAccids;
-    /* current key signature */
-    KeySig *m_currentKeySig = NULL;
+    /* a map of pitch/alter values to their corresponding accidental(s) */
+    std::map<std::string, std::vector<musicxml::Accidental>> m_alterAccids;
+    /* the pitches altered by the current key signature, by staff number */
+    std::map<int, std::set<data_PITCHNAME>> m_keyAlteredPitches;
+    /* key changes after the first measure, by measure index and staff @n */
+    std::map<int, std::map<int, KeySig *>> m_keyChanges;
     /* A flag indicating we had a clef change */
     int m_clefChanged = 0;
 
